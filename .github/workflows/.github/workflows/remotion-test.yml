@@ -1,0 +1,56 @@
+name: remotion-test
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: System packages
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-noto-core
+      - name: Build Remotion project
+        run: |
+          mkdir -p rm/src && cd rm
+          npm init -y > /dev/null
+          npm i --silent remotion@4 @remotion/cli@4 react@18 react-dom@18
+          cat > src/index.jsx <<'JS'
+          import React from 'react';
+          import {registerRoot, Composition, AbsoluteFill, useCurrentFrame, interpolate, spring, useVideoConfig} from 'remotion';
+          const Main = () => {
+            const f = useCurrentFrame();
+            const {fps} = useVideoConfig();
+            const zoom = interpolate(f, [0, 150], [1, 1.25]);
+            const pop = spring({frame: f - 10, fps, config: {damping: 12}});
+            const lines = ['تجربة ريموشن', 'عربي بخط واضح', 'بدون أي شعار'];
+            const idx = Math.min(2, Math.floor(f / 50));
+            return (
+              <AbsoluteFill style={{background: 'linear-gradient(160deg,#0b1d3a,#7a1f5c)', overflow: 'hidden'}}>
+                <AbsoluteFill style={{transform: 'scale(' + zoom + ')', background: 'radial-gradient(circle at 50% 40%, #ffb347 0%, transparent 45%)'}} />
+                <AbsoluteFill style={{justifyContent: 'center', alignItems: 'center'}}>
+                  <div style={{direction: 'rtl', fontFamily: "'Noto Naskh Arabic','Noto Sans Arabic',sans-serif", fontSize: 130, fontWeight: 700, color: 'white', transform: 'scale(' + pop + ')', textShadow: '0 6px 24px rgba(0,0,0,.6)', textAlign: 'center', padding: 60}}>
+                    {lines[idx]}
+                  </div>
+                </AbsoluteFill>
+              </AbsoluteFill>
+            );
+          };
+          registerRoot(() => <Composition id="Main" component={Main} durationInFrames={150} fps={30} width={1080} height={1920} />);
+          JS
+      - name: Render
+        run: |
+          cd rm
+          npx remotion render src/index.jsx Main out.mp4 --log=warn
+          ffprobe -v error -show_entries stream=codec_name,width,height,duration -of compact out.mp4
+          ffmpeg -y -loglevel error -ss 2 -i out.mp4 -frames:v 1 frame.png
+          ls -l out.mp4 frame.png
+      - name: Publish test files to a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd rm
+          gh release create "remotion-test-${{ github.run_number }}" out.mp4 frame.png --title "Remotion test ${{ github.run_number }}" --notes "Test render, dummy content"
