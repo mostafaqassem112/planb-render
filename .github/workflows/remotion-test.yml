@@ -53,4 +53,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd rm
-          gh release create "remotion-test-${{ github.run_number }}" out.mp4 frame.png --title "Remotion test ${{ github.run_number }}" --notes "Test render, dummy content"
+          gh release create "remotion-test-${{ github.run_number }}" --repo "${{ github.repository }}" out.mp4 frame.png --title "Remotion test ${{ github.run_number }}" --notes "Test render, dummy content"
