@@ -1,0 +1,145 @@
+name: viseme-test
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: System packages
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-noto-core
+      - name: Placeholder audio (NOT a voice, a modulated tone with pauses)
+        run: |
+          mkdir -p work && cd work
+          ffmpeg -y -loglevel error -f lavfi -i "aevalsrc='0.6*sin(2*PI*180*t)*(0.5+0.5*sin(2*PI*4*t))*if(gt(sin(2*PI*0.45*t),-0.3),1,0)':d=15:s=44100" voice.wav
+          ls -l voice.wav
+      - name: Mouth shapes from audio loudness
+        run: |
+          cd work
+          cat > visemes.py <<'PY'
+          import subprocess, array, json
+          raw = subprocess.check_output(['ffmpeg','-v','error','-i','voice.wav','-f','s16le','-ac','1','-ar','16000','-'])
+          a = array.array('h'); a.frombytes(raw)
+          spf = 16000 // 30
+          rms = []
+          for i in range(0, len(a) - spf, spf):
+              seg = a[i:i+spf]
+              rms.append((sum(x*x for x in seg) / len(seg)) ** 0.5)
+          top = sorted(rms)[int(len(rms)*0.95)] or 1.0
+          sm = 0.0
+          out = []
+          for r in rms:
+              v = min(1.0, r / top)
+              sm = sm * 0.45 + v * 0.55
+              out.append(0 if sm < 0.12 else 1 if sm < 0.35 else 2 if sm < 0.65 else 3)
+          json.dump({'mouth': out}, open('props.json','w'))
+          print('frames', len(out), 'counts', [out.count(k) for k in range(4)])
+          PY
+          python3 visemes.py
+      - name: Build Remotion project
+        run: |
+          mkdir -p work/rm/src && cd work/rm
+          npm init -y > /dev/null
+          npm i --silent remotion@4 @remotion/cli@4 react@18 react-dom@18
+          cat > src/index.jsx <<'JS'
+          import React from 'react';
+          import {registerRoot, Composition, AbsoluteFill, useCurrentFrame, interpolate, useVideoConfig} from 'remotion';
+          const FONT = "'Noto Naskh Arabic','Noto Sans Arabic',sans-serif";
+          const SCENES = [
+            {from: '#0b1d3a', to: '#3a1f5c', glow: '#ffb347', text: 'مشهد أول: البداية'},
+            {from: '#12332e', to: '#0b1d3a', glow: '#7be0c3', text: 'مشهد تاني: الغموض'},
+            {from: '#3a0f1f', to: '#14102e', glow: '#ff6b6b', text: 'مشهد تالت: النهاية'},
+          ];
+          const Mouth = ({v}) => {
+            if (v === 0) return <path d="M 150 300 Q 200 306 250 300" stroke="#3b1d1d" strokeWidth="8" fill="none" strokeLinecap="round" />;
+            const ry = v === 1 ? 10 : v === 2 ? 22 : 36;
+            const rx = v === 1 ? 26 : v === 2 ? 34 : 40;
+            return (
+              <g>
+                <ellipse cx="200" cy="304" rx={rx} ry={ry} fill="#5a1a1a" />
+                {v === 3 ? <ellipse cx="200" cy="318" rx="22" ry="12" fill="#c75a5a" /> : null}
+              </g>
+            );
+          };
+          const Character = ({v, frame}) => {
+            const blink = (frame % 96) > 90;
+            const sway = Math.sin(frame / 25) * 6;
+            const bob = Math.sin(frame / 18) * 4;
+            return (
+              <svg width="560" height="700" viewBox="0 0 400 500" style={{transform: 'translateY(' + bob + 'px) rotate(' + sway / 3 + 'deg)'}}>
+                <rect x="110" y="330" width="180" height="170" rx="60" fill="#2f4b7c" />
+                <circle cx="200" cy="230" r="130" fill="#f2c9a0" />
+                <ellipse cx="150" cy="200" rx="16" ry={blink ? 2 : 18} fill="#1b1b1b" />
+                <ellipse cx="250" cy="200" rx="16" ry={blink ? 2 : 18} fill="#1b1b1b" />
+                <path d="M 120 160 Q 150 140 180 158" stroke="#3b2a1a" strokeWidth="9" fill="none" strokeLinecap="round" />
+                <path d="M 220 158 Q 250 140 280 160" stroke="#3b2a1a" strokeWidth="9" fill="none" strokeLinecap="round" />
+                <Mouth v={v} />
+              </svg>
+            );
+          };
+          const Main = ({mouth}) => {
+            const frame = useCurrentFrame();
+            const {durationInFrames, fps} = useVideoConfig();
+            const per = durationInFrames / 3;
+            const si = Math.min(2, Math.floor(frame / per));
+            const sc = SCENES[si];
+            const local = frame - si * per;
+            const push = interpolate(local, [0, per], [1.0, 1.18]);
+            const pan = interpolate(local, [0, per], [si % 2 ? 40 : -40, si % 2 ? -40 : 40]);
+            const fade = Math.min(interpolate(local, [0, 10], [0, 1], {extrapolateRight: 'clamp'}), interpolate(local, [per - 10, per], [1, 0.2], {extrapolateLeft: 'clamp'}));
+            const v = mouth[Math.min(frame, mouth.length - 1)] || 0;
+            const dust = [0, 1, 2, 3, 4, 5, 6, 7].map((k) => {
+              const x = (k * 137 + frame * (0.4 + k * 0.15)) % 1200 - 60;
+              const y = (k * 251 + frame * (0.3 + k * 0.1)) % 2000;
+              return <div key={k} style={{position: 'absolute', left: x, top: y, width: 8 + k * 2, height: 8 + k * 2, borderRadius: '50%', background: 'rgba(255,255,255,0.25)'}} />;
+            });
+            return (
+              <AbsoluteFill style={{background: 'linear-gradient(170deg,' + sc.from + ',' + sc.to + ')', opacity: fade, overflow: 'hidden'}}>
+                <AbsoluteFill style={{transform: 'translateX(' + pan * 0.5 + 'px) scale(' + push + ')'}}>
+                  <AbsoluteFill style={{background: 'radial-gradient(circle at 50% 35%,' + sc.glow + '55 0%, transparent 50%)'}} />
+                  {dust}
+                </AbsoluteFill>
+                <AbsoluteFill style={{justifyContent: 'center', alignItems: 'center', transform: 'translateX(' + pan + 'px) scale(' + (1 + (push - 1) * 0.6) + ')'}}>
+                  <Character v={v} frame={frame} />
+                </AbsoluteFill>
+                <AbsoluteFill style={{justifyContent: 'flex-end', alignItems: 'center', paddingBottom: 220}}>
+                  <div style={{direction: 'rtl', fontFamily: FONT, fontSize: 84, fontWeight: 700, color: 'white', textShadow: '0 4px 18px rgba(0,0,0,.8)', textAlign: 'center', padding: 40}}>{sc.text}</div>
+                </AbsoluteFill>
+              </AbsoluteFill>
+            );
+          };
+          registerRoot(() => (
+            <Composition id="Main" component={Main} durationInFrames={450} fps={30} width={1080} height={1920}
+              defaultProps={{mouth: [0]}}
+              calculateMetadata={({props}) => ({durationInFrames: props.mouth.length})} />
+          ));
+          JS
+      - name: Render silent video
+        run: |
+          cd work/rm
+          npx remotion render src/index.jsx Main ../silent.mp4 --props=../props.json --log=warn
+      - name: Sound design and mux
+        run: |
+          cd work
+          D=$(ffprobe -v error -show_entries format=duration -of csv=p=0 silent.mp4)
+          ffmpeg -y -loglevel error -i silent.mp4 -i voice.wav \
+            -f lavfi -i "anoisesrc=d=$D:c=brown:a=0.08" \
+            -f lavfi -i "anoisesrc=d=0.8:c=pink:a=0.6,lowpass=f=1800,afade=t=in:d=0.4,afade=t=out:st=0.4:d=0.4" \
+            -filter_complex "[3:a]volume=0.126,asplit=2[w1][w2];[w1]adelay=4800|4800[d1];[w2]adelay=9800|9800[d2];[2:a]volume=0.5[amb];[1:a]volume=1.0[vo];[vo][amb][d1][d2]amix=inputs=4:duration=first:normalize=0[mix]" \
+            -map 0:v -map "[mix]" -c:v copy -c:a aac -b:a 160k -shortest final.mp4
+          ffprobe -v error -show_entries stream=codec_name,width,height,duration -of compact final.mp4
+          ffmpeg -y -loglevel error -ss 1.2 -i final.mp4 -frames:v 1 f1.png
+          ffmpeg -y -loglevel error -ss 6.0 -i final.mp4 -frames:v 1 f2.png
+          ffmpeg -y -loglevel error -ss 12.0 -i final.mp4 -frames:v 1 f3.png
+          ls -l final.mp4
+      - name: Publish dummy test files to a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd work
+          gh release create "viseme-test-${{ github.run_number }}" --repo "${{ github.repository }}" final.mp4 f1.png f2.png f3.png --title "Viseme test ${{ github.run_number }}" --notes "Placeholder shapes and placeholder audio, dummy content"
