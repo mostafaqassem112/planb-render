@@ -1,0 +1,561 @@
+name: cinema-v5
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      PLANB_KEY: ${{ secrets.PLANB_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: System packages
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg fonts-noto-core fonts-arefruqaa || sudo apt-get install -y -qq ffmpeg fonts-noto-core
+      - name: Decrypt input bundle
+        run: |
+          mkdir -p work/bundle
+          cat data/b64_* | base64 -d > work/bundle.enc
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -in work/bundle.enc -out work/bundle.tar -pass env:PLANB_KEY
+          tar xf work/bundle.tar -C work/bundle
+          ls work/bundle | wc -l
+          mkdir -p work/b5
+          cat data/v5_* | base64 -d > work/b5.enc
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 -in work/b5.enc -out work/b5.tar -pass env:PLANB_KEY
+          tar xf work/b5.tar -C work/b5
+          cp work/b5/voice.ogg work/bundle/voice.ogg
+          cp work/b5/plan.json work/bundle/plan.json
+          ls -l work/bundle/voice.ogg
+      - name: Map generator
+        run: |
+          cat > mapgen.py <<'PYM'
+          import json, math, sys
+          def build(land_path):
+              g = json.load(open(land_path))
+              lat0, lon0 = math.radians(66), math.radians(-135)
+              R = 6371.0
+              SC = 0.16  # px per km (overview)
+              def proj(lon, lat):
+                  l, f = math.radians(lon), math.radians(lat)
+                  k = math.sqrt(2 / (1 + math.sin(lat0) * math.sin(f) + math.cos(lat0) * math.cos(f) * math.cos(l - lon0)))
+                  x = R * k * math.cos(f) * math.sin(l - lon0)
+                  y = R * k * (math.cos(lat0) * math.sin(f) - math.sin(lat0) * math.cos(f) * math.cos(l - lon0))
+                  return 540 + x * SC, 960 - y * SC
+              polys = []
+              for ft in g['features']:
+                  geom = ft['geometry']
+                  ps = geom['coordinates'] if geom['type'] == 'MultiPolygon' else [geom['coordinates']]
+                  for poly in ps:
+                      ring = poly[0]
+                      lons = [p[0] for p in ring]; lats = [p[1] for p in ring]
+                      if max(lons) > -10 or max(lats) < 30: continue
+                      if max(lons) - min(lons) > 140: continue
+                      polys.append(ring)
+              d = []
+              for ring in polys:
+                  pts = []
+                  last = None
+                  for lon, lat in ring:
+                      if lat < 25: continue
+                      x, y = proj(lon, lat)
+                      if last is None or abs(x - last[0]) + abs(y - last[1]) > 0.7:
+                          pts.append((x, y)); last = (x, y)
+                  if len(pts) > 2:
+                      d.append('M' + 'L'.join('%.1f,%.1f' % p for p in pts) + 'Z')
+              # graticule
+              grat = []
+              for lat in range(40, 90, 10):
+                  pts = [proj(lo, lat) for lo in range(-180, -9, 4)]
+                  grat.append('M' + 'L'.join('%.1f,%.1f' % p for p in pts))
+              for lon in range(-180, -10, 20):
+                  pts = [proj(lon, la) for la in range(30, 90, 3)]
+                  grat.append('M' + 'L'.join('%.1f,%.1f' % p for p in pts))
+              return {'land': ' '.join(d), 'grat': ' '.join(grat), 'barrow': proj(-156.79, 71.29), 'alaska': proj(-152, 64.5), 'canada': proj(-105, 62), 'beaufort': proj(-140, 72.5)}
+          PYM
+      - name: Plan shots
+        run: |
+          python3 - <<'PY'
+          import json
+          p = json.load(open('work/bundle/plan.json'))
+          sub = [s['t0'] for s in p['subs']]
+          cuts = []
+          for sc in p['scenes']:
+              st = 2.0 if sc['n'] == 1 else sc['start']
+              dur = sc['end'] - st
+              n = max(1, round(dur / 3.4))
+              b = [st]
+              for k in range(1, n):
+                  ideal = st + k * dur / n
+                  c = min(sub, key=lambda x: abs(x - ideal))
+                  if abs(c - ideal) < 0.9 and c > b[-1] + 2.0:
+                      ideal = c
+                  b.append(ideal)
+              b.append(sc['end'])
+              shots = []
+              for i in range(n):
+                  empty = False
+                  typ = i % 4
+                  if sc['n'] in (1, 2, 3, 5, 7) and i % 2 == 1 and sc['chars']:
+                      empty = True
+                  if sc['n'] == 4 and i == 1:
+                      empty = True
+                  if empty:
+                      typ = 0 if (i // 2) % 2 == 0 else 2
+                  if sc['n'] == 8:
+                      typ = 0
+                  shots.append({'t0': b[i], 't1': b[i + 1], 'type': typ, 'empty': empty})
+              sc['shots'] = shots
+              if sc['n'] == 8:
+                  for c in sc['chars']:
+                      c['h'] = 1250
+              cuts += b[:-1]
+          p['cuts'] = sorted(set(cuts))
+          p['frames'] += 60
+          p['map'] = None
+          try:
+              import subprocess, sys
+              subprocess.run(['curl', '-sL', '--fail', '-o', 'work/land.json', 'https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_50m_land.geojson'], check=True)
+              sys.path.insert(0, '.')
+              import mapgen
+              p['map'] = mapgen.build('work/land.json')
+              print('map ok', len(p['map']['land']))
+          except Exception as e:
+              print('map failed', e)
+          json.dump(p, open('work/bundle/plan.json', 'w'))
+          print(len(p['cuts']), 'shots', sum(1 for s in p['scenes'] for h in s['shots'] if h['empty']), 'empty')
+          PY
+      - name: Build Remotion project
+        run: |
+          mkdir -p work/rm/src work/rm/public && cd work/rm
+          npm init -y > /dev/null
+          npm i --silent remotion@4 @remotion/cli@4 react@18 react-dom@18
+          cp ../bundle/*.jpg ../bundle/*.webp public/
+          python3 -c "import json;print(json.dumps({'plan':json.load(open('../bundle/plan.json'))}))" > ../props.json
+          cat > src/index.jsx <<'JS'
+          import React from 'react';
+          import {registerRoot, Composition, AbsoluteFill, Img, staticFile, useCurrentFrame, useVideoConfig, interpolate} from 'remotion';
+          const FONT = "'Noto Naskh Arabic','Noto Sans Arabic',sans-serif";
+          const BGW = Math.round(1920 * 1672 / 941);
+          const MOUTH = {
+            char1: {w: 499, h: 1394, x: 250, y: 174, r: [[13, 4], [15, 8], [16, 12]], eyes: [[222, 119], [275, 119]], skin: '#e3935f', cut: 205, neck: [250, 215], arms: [{poly: '0px 285px, 100px 285px, 108px 880px, 0px 880px', piv: [70, 300], dir: 1}, {poly: '395px 285px, 499px 285px, 499px 880px, 392px 880px', piv: [430, 300], dir: -1}]},
+            char2: {w: 439, h: 1373, x: 219, y: 166, r: [[11, 3.5], [13, 7], [14, 10]], eyes: [[193, 117], [246, 117]], skin: '#fdb77b', cut: 200, neck: [219, 212], arms: [{poly: '0px 285px, 95px 285px, 100px 830px, 0px 830px', piv: [70, 290], dir: 1}, {poly: '345px 285px, 439px 285px, 439px 830px, 342px 830px', piv: [375, 290], dir: -1}]},
+          };
+          const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+          const Char = ({c, v, t, local, scDur, frame}) => {
+            const m = MOUTH[c.id];
+            const k = c.h / m.h;
+            const w = m.w * k;
+            const vis = 0.72 * c.h;
+            const top = 1440 - vis;
+            const enter = clamp(local / 0.7, 0, 1);
+            const ease = 1 - Math.pow(1 - enter, 3);
+            const ph = c.x * 0.013;
+            const bob = Math.sin(t * 1.6 + ph) * 4 + (1 - ease) * 140;
+            const breathe = 1 + Math.sin(t * 1.9 + ph) * 0.005;
+            const speaking = c.speaks && v > 0;
+            const headAng = Math.sin(t * 1.1 + ph) * 1.0 + (speaking ? Math.sin(t * 5.3) * 0.5 * v : Math.sin(t * 0.8 + ph * 2) * 1.4);
+            const period = 3.6 + (c.x % 3) * 0.4;
+            const bt = ((t + ph * 3) % period);
+            const closure = bt < 0.18 ? Math.sin(Math.PI * bt / 0.18) : 0;
+            const gest = (Math.sin(t * 0.55 + ph) * 0.5 + 0.5);
+            const big = Math.max(0, Math.sin(t * 0.4 + ph * 2.0) - 0.55) * 2.2;
+            const armAng = (i) => m.arms[i].dir * (1.2 * Math.sin(t * 0.9 + i + ph) + (c.speaks ? 3.8 * big * (i === 1 ? 1 : 0.4) * (0.6 + 0.4 * (v / 3)) : 1.5 * gest));
+            const round = v === 2 && (Math.floor(frame / 5) % 3 === 0);
+            const mr0 = m.r[v - 1] || [0, 0]; const mr = [mr0[0], mr0[1] * (v >= 2 ? 0.8 + 0.22 * Math.sin(frame * 1.9 + ph * 5) : 1)];
+            const mask = 'linear-gradient(to bottom, #000 ' + (vis - 230) + 'px, rgba(0,0,0,0) ' + (vis - 20) + 'px)';
+            const layer = {position: 'absolute', left: 0, top: 0, width: m.w, height: m.h};
+            return (
+              <div style={{position: 'absolute', left: c.x - w / 2, top: top, width: w, height: c.h, opacity: ease, transform: 'translateY(' + bob + 'px) scaleY(' + breathe + ')', transformOrigin: '50% 72%', WebkitMaskImage: mask, maskImage: mask, filter: 'brightness(0.92) saturate(0.95) drop-shadow(0 18px 40px rgba(0,0,0,0.55))'}}>
+                <div style={{...layer, transform: 'scale(' + k + ')', transformOrigin: '0 0'}}>
+                  <Img src={staticFile(c.id + '.webp')} style={{...layer, display: 'block'}} />
+                  {m.arms.map((a, i) => (
+                    <div key={i} style={{...layer, clipPath: 'polygon(' + a.poly + ')', transform: 'rotate(' + armAng(i) + 'deg)', transformOrigin: a.piv[0] + 'px ' + a.piv[1] + 'px'}}>
+                      <Img src={staticFile(c.id + '.webp')} style={{...layer, display: 'block'}} />
+                    </div>
+                  ))}
+                  <div style={{...layer, transform: 'rotate(' + headAng + 'deg)', transformOrigin: m.neck[0] + 'px ' + m.neck[1] + 'px'}}>
+                    <div style={{...layer, clipPath: 'inset(0px 0px ' + (m.h - m.cut) + 'px 0px)'}}>
+                      <Img src={staticFile(c.id + '.webp')} style={{...layer, display: 'block'}} />
+                      <svg width={m.w} height={m.h} viewBox={'0 0 ' + m.w + ' ' + m.h} style={{position: 'absolute', left: 0, top: 0}}>
+                        {closure > 0.05 ? m.eyes.map((e, i) => (
+                          <g key={i}>
+                            <ellipse cx={e[0]} cy={e[1] - 1} rx={14} ry={2 + 7 * closure} fill={m.skin} />
+                            <path d={'M ' + (e[0] - 12) + ' ' + (e[1] - 3 + 5 * closure) + ' Q ' + e[0] + ' ' + (e[1] - 1 + 8 * closure) + ' ' + (e[0] + 12) + ' ' + (e[1] - 3 + 5 * closure)} stroke="#2a1812" strokeWidth="2.4" fill="none" strokeLinecap="round" />
+                          </g>
+                        )) : null}
+                        {c.speaks && v > 0 ? (
+                          <g>
+                            {round ? <ellipse cx={m.x} cy={m.y + 3} rx={mr[0] * 0.55} ry={mr[1] * 1.05} fill="#3a1212" stroke="#6b2f28" strokeWidth="1.6" /> : <ellipse cx={m.x} cy={m.y + 1} rx={mr[0]} ry={mr[1]} fill="#3a1212" stroke="#6b2f28" strokeWidth="1.6" />}
+                            {v === 3 && !round ? <rect x={m.x - mr[0] * 0.62} y={m.y - mr[1] + 1.5} width={mr[0] * 1.24} height="3.6" rx="1.5" fill="#efe9dd" /> : null}
+                            {v >= 2 && !round ? <ellipse cx={m.x} cy={m.y + mr[1] * 0.45} rx={mr[0] * 0.5} ry={mr[1] * 0.35} fill="#b85a5a" /> : null}
+                          </g>
+                        ) : null}
+                      </svg>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          };
+          const Snow = ({t, heavy}) => {
+            const n = heavy ? 90 : 0;
+            const out = [];
+            for (let i = 0; i < n; i++) {
+              const s = 3 + (i * 7) % 7;
+              const x = ((i * 193) % 1300 - 100 + t * (120 + (i % 5) * 40)) % 1300 - 100;
+              const y = ((i * 311) % 2100 + t * (260 + (i % 7) * 60)) % 2100 - 100;
+              out.push(<div key={i} style={{position: 'absolute', left: x, top: y, width: s, height: s * 0.7, borderRadius: '50%', background: 'rgba(255,255,255,0.8)', transform: 'rotate(-20deg)'}} />);
+            }
+            return <AbsoluteFill>{out}</AbsoluteFill>;
+          };
+          const Motes = ({t}) => {
+            const out = [];
+            for (let i = 0; i < 16; i++) {
+              const x = ((i * 233) % 1100 + Math.sin(t * 0.4 + i) * 40);
+              const y = 1900 - ((i * 177 + t * (25 + i * 3)) % 1900);
+              out.push(<div key={i} style={{position: 'absolute', left: x, top: y, width: 6 + (i % 4) * 3, height: 6 + (i % 4) * 3, borderRadius: '50%', background: 'rgba(255,230,190,0.22)', filter: 'blur(1.5px)'}} />);
+            }
+            return <AbsoluteFill>{out}</AbsoluteFill>;
+          };
+          const Annot = ({t}) => {
+            const p = clamp((t - 1.0) / 0.45, 0, 1);
+            const pts = [];
+            for (let i = 0; i <= 60; i++) {
+              const a = (i / 60) * Math.PI * 2.15 - 1.2;
+              const rr = 1 + 0.05 * Math.sin(a * 3) + 0.03 * Math.sin(a * 7);
+              pts.push((400 + 300 * rr * Math.cos(a)).toFixed(1) + ',' + (600 + 230 * rr * Math.sin(a)).toFixed(1));
+            }
+            const L = 2600;
+            return (
+              <svg width={1080} height={1920} style={{position: 'absolute', left: 0, top: 0, opacity: t > 1.0 ? 1 : 0}}>
+                <polyline points={pts.join(' ')} fill="none" stroke="#e11d1d" strokeWidth="9" strokeLinecap="round" strokeLinejoin="round" strokeDasharray={L} strokeDashoffset={L * (1 - p)} />
+              </svg>
+            );
+          };
+          const GP = 'repeating-linear-gradient(0deg, rgba(60,60,60,0.08) 0px, rgba(60,60,60,0.08) 1px, transparent 1px, transparent 40px), repeating-linear-gradient(90deg, rgba(60,60,60,0.08) 0px, rgba(60,60,60,0.08) 1px, transparent 1px, transparent 40px), #f4efe4';
+          const KUFI = "'Noto Kufi Arabic','Noto Naskh Arabic',sans-serif";
+          const HAND = "'Aref Ruqaa','Noto Naskh Arabic',sans-serif";
+          const faceOf = (sc) => {
+            const c = sc.chars[0];
+            if (!c) return null;
+            const m = MOUTH[c.id];
+            const k = c.h / m.h;
+            return [c.x, 1440 - 0.72 * c.h + 125 * k];
+          };
+          const camOf = (sc, t) => {
+            const sh = sc.shots.find((s) => t >= s.t0 && t < s.t1) || sc.shots[sc.shots.length - 1];
+            const p = clamp((t - sh.t0) / Math.max(0.1, sh.t1 - sh.t0), 0, 1);
+            const face = faceOf(sc);
+            let s = 1, fx = 540, fy = 960, ty = 960;
+            if (sh.type === 0) { s = 1.0 + 0.1 * p; }
+            else if (sh.type === 1) {
+              if (face) { s = 1.75 + 0.2 * p; fx = face[0]; fy = face[1]; ty = 720; }
+              else { s = 1.3; fx = 300 + 480 * p; fy = 800; ty = 800; }
+            } else if (sh.type === 2) { s = 1.25 - 0.05 * p; fx = 780 - 480 * p; }
+            else { s = 1.55 - 0.5 * p; fx = face ? face[0] : 540; fy = face ? face[1] + 200 : 900; ty = 900; }
+            const left = clamp(540 - fx * s, 1080 - 1080 * s, 0);
+            const top = clamp(ty - fy * s, 1920 - 1920 * s, 0);
+            const punch = 1 + 0.05 * Math.exp(-(t - sh.t0) * 14);
+            return {s, left, top, punch, p, empty: !!sh.empty};
+          };
+          const HITS = [];
+          const shakeOf = (t) => {
+            let dx = 0, dy = 0;
+            for (const h of HITS) if (t > h) { const a = 7 * Math.exp(-(t - h) * 16); dx += a * Math.sin((t - h) * 150); dy += a * Math.cos((t - h) * 130); }
+            return [dx, dy];
+          };
+          const SceneLayer = ({sc, plan, t, v, fadeIn}) => {
+            const dur = sc.end - sc.start;
+            const local = t - sc.start;
+            const p = clamp(local / dur, 0, 1);
+            const panx = interpolate(p, [0, 1], sc.pan);
+            const off = panx * (BGW - 1080);
+            const op = fadeIn ? clamp(local / 0.3, 0, 1) : 1;
+            const cam = camOf(sc, t);
+            const annot = sc.bg === 'bg7' && sc.chars.length === 1;
+            const [sx, sy] = shakeOf(t);
+            return (
+              <AbsoluteFill style={{opacity: op, transform: 'translate(' + sx + 'px,' + sy + 'px) scale(' + cam.punch + ')', transformOrigin: '50% 50%'}}>
+                <AbsoluteFill style={{transform: 'translate(' + cam.left + 'px,' + cam.top + 'px) scale(' + cam.s + ')', transformOrigin: '0 0'}}>
+                  <div style={{position: 'absolute', left: -off, top: 0, width: BGW, height: 1920}}>
+                    <Img src={staticFile(sc.bg + '.jpg')} style={{width: BGW, height: 1920}} />
+                  </div>
+                  <AbsoluteFill style={{backgroundImage: 'radial-gradient(circle, rgba(0,0,0,0.55) 1.1px, transparent 1.9px)', backgroundSize: '7px 7px', opacity: 0.14, mixBlendMode: 'multiply'}} />
+                  <AbsoluteFill style={{background: 'linear-gradient(180deg, rgba(0,0,0,0.0) 55%, rgba(0,0,0,0.45) 100%)'}} />
+                  <Motes t={t} />
+                  <AbsoluteFill style={{transform: 'translateX(' + (-(cam.p - 0.5) * 50) + 'px)'}}>
+                    {cam.empty ? null : sc.chars.map((c, i) => <Char key={i} c={c} v={v} t={t} local={local} scDur={dur} frame={Math.round(t * 30)} />)}
+                  </AbsoluteFill>
+                  {annot ? <Annot t={local} /> : null}
+                  {sc.snow ? <Snow t={t} heavy={true} /> : null}
+                </AbsoluteFill>
+              </AbsoluteFill>
+            );
+          };
+          const HeadPop = ({t, t0, text, dur}) => {
+            const l = t - t0;
+            if (l < 0 || l > dur) return null;
+            const sp = clamp(l / 0.2, 0, 1);
+            const sc = 0.6 + 0.4 * (1 - Math.pow(1 - sp, 3)) + (l < 0.2 ? 0 : 0.02 * Math.sin((l - 0.2) * 9) * Math.exp(-(l - 0.2) * 3));
+            const fo = clamp((dur - l) / 0.25, 0, 1);
+            return (
+              <div style={{position: 'absolute', top: 245, left: 0, width: 1080, display: 'flex', justifyContent: 'center', opacity: Math.min(sp * 2, fo)}}>
+                <div style={{direction: 'rtl', fontFamily: KUFI, fontWeight: 800, fontSize: 92, color: '#161616', background: '#f4efe4', border: '5px solid #161616', padding: '10px 44px', transform: 'rotate(-2deg) scale(' + sc + ')', boxShadow: '10px 12px 0 rgba(0,0,0,0.55)'}}>{text}</div>
+              </div>
+            );
+          };
+          const Polaroid = ({t, t0, t1, img, pos, cap, x, y, rot}) => {
+            const l = t - t0;
+            if (t < t0 || t > t1) return null;
+            const sp = clamp(l / 0.2, 0, 1);
+            const sc = 0.5 + 0.5 * (1 - Math.pow(1 - sp, 3)) + 0.03 * Math.sin(clamp(l - 0.2, 0, 1) * 10) * Math.exp(-Math.max(0, l - 0.2) * 3);
+            const fo = clamp((t1 - t) / 0.25, 0, 1);
+            return (
+              <div style={{position: 'absolute', left: x, top: y, width: 330, padding: '16px 16px 18px', background: '#fbfaf6', boxShadow: '0 18px 36px rgba(0,0,0,0.55)', transform: 'rotate(' + rot + 'deg) scale(' + sc + ')', opacity: Math.min(sp * 2, fo)}}>
+                <div style={{width: 298, height: 300, backgroundImage: 'url(' + staticFile(img) + ')', backgroundSize: 'auto 100%', backgroundPosition: pos, filter: 'grayscale(1) contrast(1.15)'}} />
+                <div style={{marginTop: 10, direction: 'rtl', textAlign: 'center', fontFamily: HAND, fontSize: 40, color: '#222'}}>{cap}</div>
+              </div>
+            );
+          };
+          const KeyPop = ({t, t0, dur, text}) => {
+            const l = t - t0;
+            if (l < 0 || l > dur) return null;
+            const sc = 1 + 0.9 * Math.exp(-l * 12) ;
+            const fo = clamp((dur - l) / 0.3, 0, 1);
+            return (
+              <div style={{position: 'absolute', top: 560, left: 0, width: 1080, textAlign: 'center', opacity: fo, transform: 'scale(' + sc + ')'}}>
+                <span style={{direction: 'rtl', fontFamily: KUFI, fontWeight: 800, fontSize: 170, color: '#e11d1d', WebkitTextStroke: '14px #000', paintOrder: 'stroke fill'}}>{text}</span>
+              </div>
+            );
+          };
+          const HookLayer = ({t}) => {
+            const p = clamp(t / 2.0, 0, 1);
+            const s = 1.0 + 0.28 * p;
+            const cp = clamp((t - 0.5) / 0.9, 0, 1);
+            return (
+              <AbsoluteFill>
+                <div style={{position: 'absolute', left: -824, top: 0, width: BGW, height: 1920, transform: 'scale(' + s + ')', transformOrigin: '1364px 806px'}}>
+                  <Img src={staticFile('bg7.jpg')} style={{width: BGW, height: 1920}} />
+                  <svg width={BGW} height={1920} style={{position: 'absolute', left: 0, top: 0}}>
+                    <ellipse cx={1364} cy={806} rx={270} ry={120} transform="rotate(-6 1364 806)" fill="none" stroke="#e11d1d" strokeWidth={11} strokeLinecap="round" pathLength={1} strokeDasharray="1" strokeDashoffset={1 - cp} />
+                  </svg>
+                </div>
+                <AbsoluteFill style={{backgroundImage: 'radial-gradient(circle, rgba(0,0,0,0.55) 1.1px, transparent 1.9px)', backgroundSize: '7px 7px', opacity: 0.14, mixBlendMode: 'multiply'}} />
+                <AbsoluteFill style={{background: 'linear-gradient(180deg, rgba(0,0,0,0.0) 55%, rgba(0,0,0,0.45) 100%)'}} />
+              </AbsoluteFill>
+            );
+          };
+          const eio = (x) => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2);
+          const MapLayer = ({t, map, T0, T1}) => {
+            if (!map || t < T0 || t > T1) return null;
+            const l = t - T0;
+            const [bx, by] = map.barrow;
+            const [cx, cy] = map.canada;
+            const F = [[(bx + cx) / 2 + 40, (by + cy) / 2 + 120, 0.62], [bx + 60, by + 60, 2.2], [bx, by + 40, 6.5]];
+            const z = l < 1.6 ? 0 : l < 2.3 ? eio((l - 1.6) / 0.7) : l < 3.8 ? 1 : l < 4.5 ? 1 + eio((l - 3.8) / 0.7) : 2;
+            const i = Math.min(Math.floor(z), 1);
+            const f = z - i;
+            const s = Math.exp(Math.log(F[i][2]) * (1 - f) + Math.log(F[i + 1][2]) * f);
+            const fx = F[i][0] * (1 - f) + F[i + 1][0] * f;
+            const fy = F[i][1] * (1 - f) + F[i + 1][1] * f;
+            const op = clamp(l / 0.3, 0, 1) * clamp((T1 - t) / 0.3, 0, 1);
+            const X = (x) => 540 + (x - fx) * s;
+            const Y = (y) => 960 + (y - fy) * s;
+            const lab = (pt, text, o, size) => (
+              <div style={{position: 'absolute', left: X(pt[0]) - 300, top: Y(pt[1]) - 40, width: 600, textAlign: 'center', opacity: o, direction: 'rtl', fontFamily: KUFI, fontWeight: 800, fontSize: size, color: '#f4efe4', WebkitTextStroke: '8px #0d2a3f', paintOrder: 'stroke fill'}}>{text}</div>
+            );
+            const pulse = (l * 1.4) % 1;
+            const pinShow = clamp((l - 0.9) / 0.3, 0, 1);
+            return (
+              <AbsoluteFill style={{opacity: op, background: '#0d2a3f'}}>
+                <svg width={1080} height={1920} style={{position: 'absolute', left: 0, top: 0}}>
+                  <g transform={'translate(' + (540 - fx * s) + ' ' + (960 - fy * s) + ') scale(' + s + ')'}>
+                    <path d={map.grat} stroke="#2c5575" strokeWidth={1.2 / s} fill="none" />
+                    <path d={map.land} fill="#d9c9a3" stroke="#6b5a3a" strokeWidth={1.4 / s} />
+                  </g>
+                  <g opacity={pinShow}>
+                    <circle cx={X(bx)} cy={Y(by)} r={16 + 60 * pulse} fill="none" stroke="#e11d1d" strokeWidth={5} opacity={1 - pulse} />
+                    <circle cx={X(bx)} cy={Y(by)} r={15} fill="#e11d1d" stroke="#fff" strokeWidth={4} />
+                  </g>
+                </svg>
+                {lab(map.canada, 'شمال كندا', clamp(1 - z * 2, 0, 1), 54)}
+                {lab(map.alaska, 'ألاسكا', clamp(1 - (z - 0.5) * 2, 0, 1), 54)}
+                {lab(map.beaufort, 'بحر بوفورت', clamp((z - 0.6) * 3, 0, 1), 52)}
+                {lab([bx, by + 70 / s], 'باروو', clamp((z - 1.2) * 3, 0, 1), 60)}
+              </AbsoluteFill>
+            );
+          };
+          const EndCard = ({t, t0}) => {
+            const l = t - t0;
+            if (l < 0) return null;
+            const a = clamp(l / 0.35, 0, 1);
+            const u = clamp((l - 0.3) / 0.6, 0, 1);
+            return (
+              <AbsoluteFill style={{background: '#050608', opacity: a, justifyContent: 'center', alignItems: 'center'}}>
+                <div style={{direction: 'rtl', fontFamily: KUFI, fontWeight: 800, fontSize: 130, color: '#fff', transform: 'scale(' + (1 + 0.04 * (1 - a)) + ')'}}>غير قابل للحل</div>
+                <div style={{width: 640 * u, height: 8, background: '#e11d1d', marginTop: 24, borderRadius: 4}} />
+              </AbsoluteFill>
+            );
+          };
+          const Timeline = ({t, t0, t1, e3}) => {
+            const l = t - t0;
+            if (l < 0) return null;
+            const ev = [
+              {x: 150, t: 0.5, y: '١٩١٤', c: 'اتبنت في السويد', img: 'bg2.jpg', pos: '10% 50%', red: false},
+              {x: 540, t: 1.2, y: '١٩٣١', c: 'اتساب في الجليد', img: 'bg5.jpg', pos: '50% 50%', red: false},
+              {x: 930, t: e3, y: '١٩٦٩', c: 'آخر ظهور حسب المصادر', img: 'bg7.jpg', pos: '60% 50%', red: true},
+            ];
+            const draw = clamp(l / 1.0, 0, 1);
+            const fo = clamp((t1 - t) / 0.3, 0, 1);
+            return (
+              <div style={{position: 'absolute', left: 30, top: 205, width: 1020, height: 300, background: GP, border: '4px solid #161616', boxShadow: '0 16px 40px rgba(0,0,0,0.6)', opacity: Math.min(clamp(l / 0.2, 0, 1), fo)}}>
+                <div style={{position: 'absolute', left: 60, top: 152, width: 900 * draw, height: 6, background: '#161616', borderRadius: 3}} />
+                {ev.map((e, i) => {
+                  const q = clamp((l - e.t) / 0.25, 0, 1);
+                  const sc = 0.5 + 0.5 * (1 - Math.pow(1 - q, 3));
+                  return (
+                    <div key={i} style={{position: 'absolute', left: e.x - 30 - 80, top: 12, width: 190, opacity: q, transform: 'rotate(' + (i - 1) * 2 + 'deg) scale(' + sc + ')', textAlign: 'center'}}>
+                      <div style={{background: '#fbfaf6', padding: 7, boxShadow: '0 8px 18px rgba(0,0,0,0.45)'}}>
+                        <div style={{width: 176, height: 105, backgroundImage: 'url(' + staticFile(e.img) + ')', backgroundSize: 'auto 100%', backgroundPosition: e.pos, filter: 'grayscale(1) contrast(1.15)'}} />
+                      </div>
+                      <div style={{marginTop: 30, fontFamily: KUFI, fontWeight: 800, fontSize: 34, color: e.red ? '#d11a1a' : '#161616'}}>{e.y}</div>
+                      <div style={{direction: 'rtl', fontFamily: HAND, fontSize: 26, color: e.red ? '#d11a1a' : '#222', lineHeight: 1.15}}>{e.c}</div>
+                    </div>
+                  );
+                })}
+                <div style={{position: 'absolute', left: 14, bottom: 6, direction: 'rtl', fontFamily: FONT, fontSize: 22, color: 'rgba(0,0,0,0.55)'}}>تصوّر فني</div>
+              </div>
+            );
+          };
+          const Main = ({plan}) => {
+            const frame = useCurrentFrame();
+            const {fps, durationInFrames} = useVideoConfig();
+            const t = frame / fps;
+            let si = 0;
+            for (let i = 0; i < plan.scenes.length; i++) if (t >= plan.scenes[i].start) si = i;
+            const sc = plan.scenes[si];
+            const prev = si > 0 && t - sc.start < 0.3 ? plan.scenes[si - 1] : null;
+            const v = plan.mouth[Math.min(frame, plan.mouth.length - 1)] || 0;
+            const sub = plan.subs.find((s) => t >= s.t0 && t < s.t1);
+            const subOp = sub ? clamp((t - sub.t0) / 0.12, 0, 1) : 0;
+            const endFade = clamp((durationInFrames - frame) / 24, 0, 1);
+            const startFade = clamp(frame / 9, 0, 1);
+            const dip = clamp(1 - Math.abs(t - plan.ev.storm) / 0.3, 0, 1);
+            HITS.splice(0, HITS.length, ...plan.ev.hits);
+            const ev = plan.ev;
+            const flash = clamp(1 - (t - 2.0) / 0.12, 0, 1) * (t >= 2.0 ? 1 : 0);
+            const polR = ev.pol.some((q) => q[5] > 400 && t >= q[0] && t <= q[1]);
+            return (
+              <AbsoluteFill style={{background: '#000', opacity: endFade * startFade}}>
+                {t < 2.0 ? <HookLayer t={t} /> : <>{prev ? <SceneLayer sc={prev} plan={plan} t={t} v={0} fadeIn={false} /> : null}<SceneLayer sc={sc} plan={plan} t={t} v={v} fadeIn={si > 0} /></>}
+                <MapLayer t={t} map={plan.map} T0={ev.map[0]} T1={ev.map[1]} />
+                <AbsoluteFill style={{background: 'radial-gradient(ellipse at 50% 50%, rgba(0,0,0,0) 55%, rgba(0,0,0,0.55) 100%)'}} />
+                {ev.head.map((h, i) => <HeadPop key={'h' + i} t={t} t0={h[0]} dur={h[2]} text={h[1]} />)}
+                {ev.pol.map((q, i) => <Polaroid key={'p' + i} t={t} t0={q[0]} t1={q[1]} img={q[2]} pos={q[3]} cap={q[4]} x={q[5]} y={q[6]} rot={q[7]} />)}
+                <KeyPop t={t} t0={ev.key[0]} dur={1.3} text={ev.key[1]} />
+                <Timeline t={t} t0={ev.tl[0]} t1={ev.tl[1]} e3={ev.tl1969} />
+                {(t < ev.tl[0] || t > ev.tl[1]) && t < ev.end ? <div style={{position: 'absolute', top: 205, left: polR ? 50 : undefined, right: polR ? undefined : 60, direction: 'rtl', fontFamily: FONT, fontSize: 30, color: 'rgba(255,255,255,0.75)', textShadow: '0 2px 8px rgba(0,0,0,.8)'}}>تصوّر فني</div> : null}
+                {sub ? (
+                  <AbsoluteFill style={{justifyContent: 'flex-end', alignItems: 'center', paddingBottom: 262, opacity: subOp * (t < ev.end ? 1 : 0)}}>
+                    <div style={{direction: 'rtl', fontFamily: KUFI, fontSize: 56, fontWeight: 800, lineHeight: 1.4, color: '#fff', textAlign: 'center', maxWidth: 980, WebkitTextStroke: '9px #000', paintOrder: 'stroke fill'}}>{sub.text}</div>
+                  </AbsoluteFill>
+                ) : null}
+                <AbsoluteFill style={{background: '#fff', opacity: flash * 0.5}} />
+                <AbsoluteFill style={{background: '#000', opacity: dip}} />
+                <EndCard t={t} t0={ev.end} />
+              </AbsoluteFill>
+            );
+          };
+          registerRoot(() => (
+            <Composition id="Main" component={Main} durationInFrames={2400} fps={30} width={1080} height={1920}
+              defaultProps={{plan: {frames: 30, mouth: [0], subs: [], scenes: [{start: 0, end: 1, bg: 'bg1', chars: [], pan: [0, 1]}]}}}
+              calculateMetadata={({props}) => ({durationInFrames: props.plan.frames})} />
+          ));
+          JS
+      - name: Render silent video
+        run: |
+          cd work/rm
+          npx remotion render src/index.jsx Main ../silent.mp4 --props=../props.json --concurrency=4 --log=warn
+          ls -l ../silent.mp4
+      - name: Sound design and mux
+        run: |
+          cd work
+          cat > mix.py <<'PY'
+          import json, subprocess
+          plan = json.load(open('bundle/plan.json'))
+          D = plan['frames'] / plan['fps']
+          EV = plan['ev']
+          GATES = [tuple(g) for g in EV['gate']]
+          def gated(t):
+              return any(a - 0.1 <= t <= b + 0.1 for a, b in GATES)
+          cuts = [int(c * 1000) for c in plan['cuts'] if c > 2.1 and not gated(c)]
+          storm = int(EV['storm'] * 1000)
+          G = 'if(%s,0,1)' % '+'.join('between(t,%.2f,%.2f)' % g for g in GATES)
+          fc = []
+          fc.append('[1:a]aresample=44100,aformat=sample_fmts=fltp:channel_layouts=stereo,apad=whole_dur=%.2f,asplit=2[vo][vok]' % D)
+          fc.append("[2:a]bandpass=f=420:w=500,tremolo=f=0.13:d=0.7,volume='0.35*%s':eval=frame[wind]" % G)
+          fc.append("[3:a]volume='0.05*%s':eval=frame[drone]" % G)
+          fc.append("[4:a]highpass=f=900,volume='if(between(t,%.2f,%.2f),0.16,0.05)*%s':eval=frame[bliz]" % (plan['scenes'][5]['start'] - 0.5, plan['scenes'][5]['end'], G))
+          fc.append("[7:a]volume='if(between(t,%.2f,%.2f),0.14,0)':eval=frame[pulse]" % tuple(EV['pulse']))
+          fc.append("[10:a]lowpass=f=900,aecho=0.8:0.8:600|1100:0.35|0.25,afade=t=in:d=3,volume='0.11*%s':eval=frame[pad]" % G)
+          n = len(cuts)
+          fc.append('[5:a]volume=0.126,asplit=%d%s' % (n, ''.join('[w%d]' % i for i in range(n))))
+          for i, s in enumerate(cuts):
+              fc.append('[w%d]adelay=%d|%d[d%d]' % (i, max(0, s - 200), max(0, s - 200), i))
+          labels = '[wind][drone][bliz][pulse][pad]' + ''.join('[d%d]' % i for i in range(n))
+          fc.append(labels + 'amix=inputs=%d:duration=longest:normalize=0,aformat=sample_fmts=fltp:sample_rates=44100:channel_layouts=stereo[bed]' % (5 + n))
+          fc.append('[bed][vok]sidechaincompress=threshold=0.02:ratio=8:attack=20:release=300[duck]')
+          fc.append('[6:a]volume=0.5,adelay=%d|%d[boom]' % (storm, storm))
+          fc.append('[8:a]volume=0.35,adelay=%d|%d[ris]' % (storm - 3000, storm - 3000))
+          fc.append('[9:a]volume=0.55,adelay=%d|%d[hit2]' % (int(EV['vanish'] * 1000), int(EV['vanish'] * 1000)))
+          fc.append('[11:a]volume=0.4[ris2]')
+          fc.append('[12:a]volume=0.55,adelay=2000|2000[hit1]')
+          fc.append('[13:a]volume=0.5,adelay=%d|%d[endb]' % (int(EV['end'] * 1000), int(EV['end'] * 1000)))
+          fc.append('[vo][duck][boom][ris][hit2][ris2][hit1][endb]amix=inputs=8:duration=first:normalize=0,loudnorm=I=-14:TP=-1.5[mix]')
+          fc.append('[0:v]eq=contrast=1.08:saturation=1.1,colorbalance=rs=-0.03:bs=0.04:rh=0.04:bh=-0.03,noise=alls=6:allf=t[vv]')
+          boom = 'aevalsrc=0.9*sin(2*PI*52*t)*exp(-2.0*t):d=2.5:s=44100'
+          cmd = ['ffmpeg', '-y', '-loglevel', 'error', '-i', 'silent.mp4', '-i', 'bundle/voice.ogg',
+                 '-f', 'lavfi', '-i', 'anoisesrc=d=%.2f:c=brown:a=0.9' % D,
+                 '-f', 'lavfi', '-i', 'aevalsrc=0.5*sin(2*PI*55*t)+0.3*sin(2*PI*82.5*t):d=%.2f:s=44100' % D,
+                 '-f', 'lavfi', '-i', 'anoisesrc=d=%.2f:c=white:a=0.5' % D,
+                 '-f', 'lavfi', '-i', 'anoisesrc=d=0.9:c=pink:a=0.8,lowpass=f=2400,afade=t=in:d=0.45,afade=t=out:st=0.45:d=0.45',
+                 '-f', 'lavfi', '-i', boom,
+                 '-f', 'lavfi', '-i', 'aevalsrc=0.6*sin(2*PI*48*t)*exp(-12*mod(t\\,0.9)):d=%.2f:s=44100' % D,
+                 '-f', 'lavfi', '-i', 'aevalsrc=0.5*sin(2*PI*t*(200+800*t/3))*(t/3):d=3:s=44100',
+                 '-f', 'lavfi', '-i', boom,
+                 '-f', 'lavfi', '-i', 'aevalsrc=(0.45*sin(2*PI*110*t)*(0.7+0.3*sin(2*PI*0.05*t))+0.35*sin(2*PI*130.81*t)*(0.7+0.3*sin(2*PI*0.037*t+1))+0.3*sin(2*PI*164.81*t)*(0.7+0.3*sin(2*PI*0.043*t+2))+0.2*sin(2*PI*220*t)):d=%.2f:s=44100' % D,
+                 '-f', 'lavfi', '-i', 'aevalsrc=0.5*sin(2*PI*t*(150+900*t/2))*(t/2)*(t/2):d=2:s=44100',
+                 '-f', 'lavfi', '-i', boom,
+                 '-f', 'lavfi', '-i', boom,
+                 '-filter_complex', ';'.join(fc), '-map', '[vv]', '-map', '[mix]', '-c:v', 'libx264', '-crf', '20', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '192k', '-shortest', 'final.mp4']
+          subprocess.run(cmd, check=True)
+          PY
+          python3 mix.py
+          ffprobe -v error -show_entries stream=codec_name,width,height,duration -of compact final.mp4
+          for t in 01 03 06 10 14 17 20 23 26 29 33 37 41 45 48 50 52 54 57 60 63 66 69 71 74; do ffmpeg -y -loglevel error -ss $t -i final.mp4 -frames:v 1 -vf scale=360:-1 s_$t.png; done
+          for t in 1.2 19.2 21.8 24.2 27 50 53.5 58 62 69 72 74; do ffmpeg -y -loglevel error -ss $t -i final.mp4 -frames:v 1 -vf scale=540:-1 k_$t.png; done
+          python3 - <<'PY2'
+          import subprocess, json
+          segs = json.load(open('bundle/plan.json'))['ev']['teaser']
+          fc = []
+          for i, (a, b) in enumerate(segs):
+              fc.append('[0:v]trim=%.2f:%.2f,setpts=PTS-STARTPTS[v%d]' % (a, b, i))
+              fc.append('[0:a]atrim=%.2f:%.2f,asetpts=PTS-STARTPTS,afade=t=in:d=0.04,afade=t=out:st=%.2f:d=0.06[a%d]' % (a, b, b - a - 0.06, i))
+          fc.append(''.join('[v%d][a%d]' % (i, i) for i in range(len(segs))) + 'concat=n=%d:v=1:a=1[v][a]' % len(segs))
+          subprocess.run(['ffmpeg', '-y', '-loglevel', 'error', '-i', 'final.mp4', '-filter_complex', ';'.join(fc), '-map', '[v]', '-map', '[a]', '-c:v', 'libx264', '-crf', '24', '-preset', 'veryfast', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '160k', 'teaser.mp4'], check=True)
+          PY2
+          ls -l final.mp4 teaser.mp4
+      - name: Encrypt and publish (only the key holder can open it)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd work
+          mkdir -p out && cp final.mp4 teaser.mp4 out/ && cp s_*.png k_*.png out/
+          tar cf out.tar out
+          openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt -in out.tar -out out.enc -pass env:PLANB_KEY
+          ls -l out.enc
+          gh release create "cinema5-${{ github.run_number }}" --repo "${{ github.repository }}" out.enc --title "Encrypted render ${{ github.run_number }}" --notes "Encrypted file, not viewable"
