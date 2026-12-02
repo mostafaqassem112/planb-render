@@ -110,6 +110,7 @@ for l in rig['limbs']:
     ox = tail[0] - (px_ - iw/2)*SCALE
     oy = tail[1] + (py_ - ih/2)*SCALE
     obj.location = (ox, oy, l['z'])
+    bpy.context.view_layer.update()
     mw = obj.matrix_world.copy()
     obj.parent = arm
     obj.parent_type = 'BONE'
