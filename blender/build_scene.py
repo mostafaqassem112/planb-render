@@ -57,11 +57,11 @@ eb = arm_data.edit_bones
 bone_defs = {}
 for b in rig['bones']:
     ebones = eb.new(b['name'])
-    tail = J[b['tail']]
-    if 'head' in b: head = J[b['head']]
-    else: head = (tail[0]+b['dir'][0], tail[1]+b['dir'][1])
-    ebones.tail = (tail[0], tail[1], 0)
-    ebones.head = (head[0], head[1], 0)
+    pivot = J[b['tail']]          # rig 'tail' = pivot joint (shoulder, hip, ...)
+    if 'head' in b: far = J[b['head']]
+    else: far = (pivot[0]+b['dir'][0], pivot[1]+b['dir'][1])
+    ebones.head = (pivot[0], pivot[1], 0)   # Blender head = pivot
+    ebones.tail = (far[0], far[1], 0)
     bone_defs[b['name']] = ebones
 for b in rig['bones']:
     if b.get('parent'): bone_defs[b['name']].parent = bone_defs[b['parent']]
@@ -124,10 +124,13 @@ bpy.ops.object.mode_set(mode='POSE')
 pb = arm.pose.bones
 
 def swing(bname, angle_deg, frame):
+    from mathutils import Matrix
     p = pb[bname]
     M = p.bone.matrix_local
+    H = p.bone.head_local          # pivot point in armature space
     R = Quaternion((0, 0, 1), math.radians(angle_deg)).to_matrix().to_4x4()
-    p.matrix_basis = M.inverted() @ R @ M
+    A = Matrix.Translation(H) @ R @ Matrix.Translation(-H)   # world-Z rotation about pivot
+    p.matrix_basis = M.inverted() @ A @ M
     p.keyframe_insert('rotation_quaternion', frame=frame)
 
 for p in pb: p.rotation_mode = 'QUATERNION'
