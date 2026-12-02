@@ -1,0 +1,302 @@
+{
+ "char_px": 1024,
+ "height_units": 1.8,
+ "joints_px": {
+  "hips": [
+   0,
+   470
+  ],
+  "neck": [
+   0,
+   760
+  ],
+  "head": [
+   0,
+   790
+  ],
+  "shoulder_near": [
+   72,
+   725
+  ],
+  "elbow_near": [
+   88,
+   555
+  ],
+  "shoulder_far": [
+   -72,
+   725
+  ],
+  "elbow_far": [
+   -88,
+   555
+  ],
+  "hip_near": [
+   22,
+   470
+  ],
+  "knee_near": [
+   30,
+   260
+  ],
+  "hip_far": [
+   -22,
+   470
+  ],
+  "knee_far": [
+   -30,
+   260
+  ],
+  "hand_near": [
+   95,
+   395
+  ],
+  "hand_far": [
+   -95,
+   395
+  ],
+  "mouth": [
+   32,
+   812
+  ]
+ },
+ "limbs": [
+  {
+   "name": "shin_far",
+   "file": "shin_far.png",
+   "bone": "shin_far",
+   "pivot_px": [
+    42,
+    14
+   ],
+   "z": -0.05
+  },
+  {
+   "name": "thigh_far",
+   "file": "thigh_far.png",
+   "bone": "thigh_far",
+   "pivot_px": [
+    47,
+    16
+   ],
+   "z": -0.045
+  },
+  {
+   "name": "farm_far",
+   "file": "farm_far.png",
+   "bone": "farm_far",
+   "pivot_px": [
+    35,
+    14
+   ],
+   "z": -0.04
+  },
+  {
+   "name": "uarm_far",
+   "file": "uarm_far.png",
+   "bone": "uarm_far",
+   "pivot_px": [
+    40,
+    16
+   ],
+   "z": -0.035
+  },
+  {
+   "name": "sword",
+   "file": "sword.png",
+   "bone": "sword",
+   "pivot_px": [
+    23,
+    352
+   ],
+   "z": 0.07
+  },
+  {
+   "name": "torso",
+   "file": "torso.png",
+   "bone": "torso",
+   "pivot_px": [
+    120,
+    310
+   ],
+   "z": 0.0
+  },
+  {
+   "name": "head",
+   "file": "head.png",
+   "bone": "head",
+   "pivot_px": [
+    75,
+    190
+   ],
+   "z": 0.02
+  },
+  {
+   "name": "mouth_closed",
+   "file": "mouth_closed.png",
+   "bone": "mouth",
+   "pivot_px": [
+    35,
+    25
+   ],
+   "z": 0.03,
+   "mouth": 0
+  },
+  {
+   "name": "mouth_mid",
+   "file": "mouth_mid.png",
+   "bone": "mouth",
+   "pivot_px": [
+    35,
+    25
+   ],
+   "z": 0.031,
+   "mouth": 1
+  },
+  {
+   "name": "mouth_open",
+   "file": "mouth_open.png",
+   "bone": "mouth",
+   "pivot_px": [
+    35,
+    25
+   ],
+   "z": 0.032,
+   "mouth": 2
+  },
+  {
+   "name": "shin_near",
+   "file": "shin_near.png",
+   "bone": "shin_near",
+   "pivot_px": [
+    42,
+    14
+   ],
+   "z": 0.05
+  },
+  {
+   "name": "thigh_near",
+   "file": "thigh_near.png",
+   "bone": "thigh_near",
+   "pivot_px": [
+    47,
+    16
+   ],
+   "z": 0.055
+  },
+  {
+   "name": "farm_near",
+   "file": "farm_near.png",
+   "bone": "farm_near",
+   "pivot_px": [
+    35,
+    14
+   ],
+   "z": 0.06
+  },
+  {
+   "name": "uarm_near",
+   "file": "uarm_near.png",
+   "bone": "uarm_near",
+   "pivot_px": [
+    40,
+    16
+   ],
+   "z": 0.065
+  }
+ ],
+ "bones": [
+  {
+   "name": "root",
+   "tail": "hips",
+   "dir": [
+    0,
+    -0.12
+   ],
+   "parent": null
+  },
+  {
+   "name": "torso",
+   "tail": "hips",
+   "head": "neck",
+   "parent": "root"
+  },
+  {
+   "name": "head",
+   "tail": "neck",
+   "head": "head",
+   "parent": "torso"
+  },
+  {
+   "name": "mouth",
+   "tail": "mouth",
+   "dir": [
+    0.08,
+    0.0
+   ],
+   "parent": "head"
+  },
+  {
+   "name": "uarm_near",
+   "tail": "shoulder_near",
+   "head": "elbow_near",
+   "parent": "torso"
+  },
+  {
+   "name": "farm_near",
+   "tail": "elbow_near",
+   "head": "hand_near",
+   "parent": "uarm_near"
+  },
+  {
+   "name": "sword",
+   "tail": "hand_near",
+   "dir": [
+    0.02,
+    -0.25
+   ],
+   "parent": "farm_near"
+  },
+  {
+   "name": "uarm_far",
+   "tail": "shoulder_far",
+   "head": "elbow_far",
+   "parent": "torso"
+  },
+  {
+   "name": "farm_far",
+   "tail": "elbow_far",
+   "head": "hand_far",
+   "parent": "uarm_far"
+  },
+  {
+   "name": "thigh_near",
+   "tail": "hip_near",
+   "head": "knee_near",
+   "parent": "root"
+  },
+  {
+   "name": "shin_near",
+   "tail": "knee_near",
+   "dir": [
+    0.0,
+    -0.24
+   ],
+   "parent": "thigh_near"
+  },
+  {
+   "name": "thigh_far",
+   "tail": "hip_far",
+   "head": "knee_far",
+   "parent": "root"
+  },
+  {
+   "name": "shin_far",
+   "tail": "knee_far",
+   "dir": [
+    0.0,
+    -0.24
+   ],
+   "parent": "thigh_far"
+  }
+ ]
+}
