@@ -26,7 +26,9 @@ sc = bpy.context.scene
 for o in list(bpy.data.objects): bpy.data.objects.remove(o)
 sc.render.resolution_x, sc.render.resolution_y, sc.render.fps = W, H, FPS
 sc.frame_start, sc.frame_end = FSTART, (FEND or int(DURATION*FPS))
-if ENGINE == 'WORKBENCH': sc.render.engine = 'BLENDER_WORKBENCH'
+if ENGINE == 'WORKBENCH':
+    sc.render.engine = 'BLENDER_WORKBENCH'
+    sc.display.shading.color_type = 'TEXTURE'
 elif ENGINE == 'EEVEE':
     try: sc.render.engine = 'BLENDER_EEVEE_NEXT'
     except: sc.render.engine = 'BLENDER_EEVEE'
@@ -231,11 +233,11 @@ if os.path.exists(bg_path):
 cam = bpy.data.cameras.new('cam'); cam.type = 'ORTHO'; cam.ortho_scale = 2.7
 cam_obj = bpy.data.objects.new('cam', cam)
 sc.collection.objects.link(cam_obj)
-cam_obj.location = (-0.6, 1.0, 8)
+cam_obj.location = (-0.85, 1.0, 8)
 cam_obj.rotation_euler = (0, 0, 0)
 sc.camera = cam_obj
 cam_obj.keyframe_insert('location', frame=1, index=0)
-cam_obj.location.x = -0.6 + WALK_DIST
+cam_obj.location.x = -1.6 + WALK_DIST
 cam_obj.keyframe_insert('location', frame=WALK_END, index=0)
 
 sc.render.filepath = os.path.join(frames_dir, 'f_')
