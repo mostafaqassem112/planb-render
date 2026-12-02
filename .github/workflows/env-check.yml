@@ -1,0 +1,22 @@
+name: env-check
+on:
+  workflow_dispatch:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blender
+        run: |
+          wget -q "https://download.blender.org/release/Blender4.5/blender-4.5.17-linux-x64.tar.xz" -O /tmp/blender.tar.xz
+          sudo mkdir -p /opt/blender && sudo tar -xJf /tmp/blender.tar.xz -C /opt/blender --strip-components=1
+          sudo ln -sf /opt/blender/blender /usr/local/bin/blender
+          blender -b --version | head -2
+      - name: Headless render smoke test
+        run: blender -b -P blender/smoke_hello.py
+      - name: Show result
+        run: ls -la out/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smoke-hello
+          path: out/hello.png
