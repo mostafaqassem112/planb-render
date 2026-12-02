@@ -13,6 +13,8 @@ ENGINE = opt.get('--engine', 'EEVEE').upper()
 FPS = 24
 DURATION = 8.5
 W, H = 1080, 1920
+W = int(opt.get('--width', W)); H = int(opt.get('--height', H))
+FSTART = int(opt.get('--fstart', '1')); FEND = int(opt.get('--fend', '0'))
 
 repo = os.getcwd()
 cdir = os.path.join(repo, CHAR)
@@ -23,9 +25,12 @@ J = {k: (v[0]*SCALE, v[1]*SCALE) for k, v in rig['joints_px'].items()}
 sc = bpy.context.scene
 for o in list(bpy.data.objects): bpy.data.objects.remove(o)
 sc.render.resolution_x, sc.render.resolution_y, sc.render.fps = W, H, FPS
-sc.frame_start, sc.frame_end = 1, int(DURATION*FPS)
-try: sc.render.engine = 'BLENDER_EEVEE_NEXT' if ENGINE == 'EEVEE' else 'CYCLES'
-except: sc.render.engine = 'BLENDER_EEVEE'
+sc.frame_start, sc.frame_end = FSTART, (FEND or int(DURATION*FPS))
+if ENGINE == 'WORKBENCH': sc.render.engine = 'BLENDER_WORKBENCH'
+elif ENGINE == 'EEVEE':
+    try: sc.render.engine = 'BLENDER_EEVEE_NEXT'
+    except: sc.render.engine = 'BLENDER_EEVEE'
+else: sc.render.engine = 'CYCLES'
 if ENGINE != 'EEVEE': sc.cycles.samples = 16
 sc.render.image_settings.file_format = 'PNG'
 sc.view_settings.view_transform = 'Standard'
