@@ -244,6 +244,11 @@ cam_obj.location.x = -1.6 + WALK_DIST
 cam_obj.keyframe_insert('location', frame=WALK_END, index=0)
 
 sc.render.filepath = os.path.join(frames_dir, 'f_')
+print('CAM', tuple(round(v,2) for v in cam_obj.location), 'ortho', cam.ortho_scale)
+print('ARM', tuple(round(v,2) for v in arm.location))
+for n,o in limb_objs.items():
+    w = o.matrix_world.translation
+    print('LIMB', n, round(w.x,2), round(w.y,2), round(w.z,2))
 print('BUILD_OK rendering', sc.frame_end, 'frames to', frames_dir)
 bpy.ops.render.render(animation=True)
 print('RENDER_DONE')
