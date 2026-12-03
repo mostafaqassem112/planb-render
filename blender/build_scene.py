@@ -11,7 +11,7 @@ CHAR = opt.get('--character', 'art/placeholder')
 OUT = opt.get('--out', 'out/scene1')
 ENGINE = opt.get('--engine', 'EEVEE').upper()
 FPS = 24
-DURATION = 8.5
+DURATION = float(opt.get("--duration","8.5"))
 W, H = 1080, 1920
 W = int(opt.get('--width', W)); H = int(opt.get('--height', H))
 FSTART = int(opt.get('--fstart', '1')); FEND = int(opt.get('--fend', '0'))
@@ -34,6 +34,7 @@ elif ENGINE == 'EEVEE':
     except: sc.render.engine = 'BLENDER_EEVEE'
 else: sc.render.engine = 'CYCLES'
 if ENGINE != 'EEVEE': sc.cycles.samples = 16
+else: sc.eevee.taa_render_samples = int(opt.get('--samples','8'))
 sc.render.image_settings.file_format = 'PNG'
 sc.view_settings.view_transform = 'Standard'
 frames_dir = os.path.join(repo, OUT, 'frames')
@@ -136,120 +137,74 @@ def swing(bname, angle_deg, frame):
 
 for p in pb: p.rotation_mode = 'QUATERNION'
 
-# --- walk cycle ---
-WALK_START, WALK_END, CYCLE = 10, 82, 36
-phases = {
- 'thigh_near': (0, 26), 'thigh_far': (180, 26),
- 'uarm_near': (180, 18), 'uarm_far': (0, 18),
-}
-def shin_angle(deg_phase):
-    # knee bends most while leg swings forward
-    return -8 - 34*max(0, math.sin(math.radians(deg_phase + 110)))
-def arm_bend(deg_phase):
-    return -14 - 10*math.sin(math.radians(deg_phase))
-
-for f in range(WALK_START, WALK_END+1, 3):
-    ph = ((f - WALK_START) / CYCLE) * 360
-    for bn, (off, amp) in phases.items():
-        swing(bn, amp*math.sin(math.radians(ph+off)), f)
-    swing('shin_near', shin_angle(ph), f)
-    swing('shin_far', shin_angle(ph+180), f)
-    swing('farm_near', arm_bend(ph), f)
-    swing('farm_far', arm_bend(ph+180), f)
-    swing('torso', 2.5*math.sin(math.radians(2*ph)), f)
-    swing('head', 1.5*math.sin(math.radians(2*ph+45)), f)
-
-# settle to neutral after walk
-END_SETTLE = WALK_END+6
-for bn, (off, amp) in phases.items(): swing(bn, 0, END_SETTLE)
-for bn in ('shin_near','shin_far'): swing(bn, -8, END_SETTLE)
-for bn in ('farm_near','farm_far'): swing(bn, -14, END_SETTLE)
-swing('torso', 0, END_SETTLE); swing('head', 0, END_SETTLE)
-
-# --- forward motion + camera follow ---
-WALK_DIST = 1.55
-arm.location = (-1.6, 0, 0)
-arm.keyframe_insert('location', frame=1, index=0)
-arm.location.x = -1.6 + WALK_DIST
-arm.keyframe_insert('location', frame=WALK_END, index=0)
-# bob
-for f in range(WALK_START, WALK_END+1, 6):
-    ph = ((f - WALK_START) / CYCLE) * 360
-    arm.location.y = 0.03*abs(math.sin(math.radians(ph)))
-    arm.keyframe_insert('location', frame=f, index=1)
-arm.location.y = 0; arm.keyframe_insert('location', frame=END_SETTLE, index=1)
-if arm.animation_data and arm.animation_data.action:
-    for fc in arm.animation_data.action.fcurves:
-        for kp in fc.keyframe_points: kp.interpolation = 'BEZIER'
-
-# --- talking beat: sword raise + head nods + mouth ---
-TALK0 = END_SETTLE + 6
-swing('uarm_near', 0, TALK0)
-swing('uarm_near', -65, TALK0+14)
-swing('farm_near', -14, TALK0)
-swing('farm_near', -30, TALK0+14)
-swing('uarm_near', -65, TALK0+50)
-swing('farm_near', -30, TALK0+50)
-swing('uarm_near', 0, TALK0+64)
-swing('farm_near', -14, TALK0+64)
-swing('head', 0, TALK0)
-swing('head', 4, TALK0+10); swing('head', -2, TALK0+26)
-swing('head', 3, TALK0+42); swing('head', 0, TALK0+56)
-
-# only closed mouth visible before the talking beat
+# --- scene: breathing + sway + talking gesture, painted character ---
+TALK0 = 20
+N = sc.frame_end
+def kf_scale(bname, s, frame):
+    p = pb[bname]; p.scale = (1, s, 1); p.keyframe_insert('scale', frame=frame)
+for p in pb: p.scale = (1,1,1)
+# neutral keys at frame 1 for all bones
+for bn in pb.keys(): swing(bn, 0, 1)
+# breathing (chest stretch ~1.2%) and body sway
+for f in range(1, N+1, 6):
+    t = (f-1)/FPS
+    kf_scale('torso', 1.0 + 0.013*(0.5-0.5*math.cos(2*math.pi*t/3.6)), f)
+    swing('torso', 1.3*math.sin(2*math.pi*t/5.5), f)
+    swing('head', -0.9*math.sin(2*math.pi*t/5.5+0.6) + 0.8*math.sin(2*math.pi*t/3.1), f)
+    swing('uarm_far', 1.8*math.sin(2*math.pi*t/5.5+0.9), f)
+    swing('uarm_near', -1.8*math.sin(2*math.pi*t/5.5+0.9), f)
+    swing('farm_far', 1.5*math.sin(2*math.pi*t/4.2+0.3), f)
+# talking: head nods on phrase rhythm, forearm gesture with the near hand
+import numpy as _np
+mouth_seq = json.load(open(os.path.join(repo, 'data', 'mouth.json')))
+env = _np.array([1 if s else 0 for s in mouth_seq], dtype=float)
+for i in range(0, len(mouth_seq), 6):
+    f = TALK0 + i
+    emph = env[i:i+6].mean()
+    swing('head', 2.2*emph*math.sin(i*0.35) + 0.8*math.sin(2*math.pi*(f-1)/FPS/3.1), f)
+G0, G1 = TALK0+36, TALK0+len(mouth_seq)-24
+swing('farm_near', 0, G0-6)
+swing('farm_near', -34, G0+10)
+swing('uarm_near', -5, G0+10)
+for f in range(G0+10, G1, 8):
+    swing('farm_near', -34 + 5*math.sin((f-G0)*0.5), f)
+swing('farm_near', 0, G1+16); swing('uarm_near', 0, G1+16)
+# mouth sync from audio envelope
 for mi, mo in mouth_objs.items():
     mo.hide_render = (mi != 0); mo.hide_viewport = (mi != 0)
-    mo.keyframe_insert('hide_render', frame=1)
-    mo.keyframe_insert('hide_viewport', frame=1)
-random.seed(7)
-f = TALK0
-pattern = []
-while f < TALK0+60:
-    pattern.append((f, random.choice([0,1,1,2,2,1])))
-    f += random.choice([3,4,5])
-for fr, shape in pattern:
+    mo.keyframe_insert('hide_render', frame=1); mo.keyframe_insert('hide_viewport', frame=1)
+for i, sh in enumerate(mouth_seq):
     for mi, mo in mouth_objs.items():
-        mo.hide_render = (mi != shape)
-        mo.hide_viewport = mo.hide_render
-        mo.keyframe_insert('hide_render', frame=fr)
-        mo.keyframe_insert('hide_viewport', frame=fr)
+        mo.hide_render = (mi != sh); mo.hide_viewport = mo.hide_render
+        mo.keyframe_insert('hide_render', frame=TALK0+i); mo.keyframe_insert('hide_viewport', frame=TALK0+i)
 for mi, mo in mouth_objs.items():
     mo.hide_render = (mi != 0); mo.hide_viewport = (mi != 0)
-    mo.keyframe_insert('hide_render', frame=TALK0+62)
-    mo.keyframe_insert('hide_viewport', frame=TALK0+62)
+    mo.keyframe_insert('hide_render', frame=TALK0+len(mouth_seq)+1); mo.keyframe_insert('hide_viewport', frame=TALK0+len(mouth_seq)+1)
 for mo in mouth_objs.values():
     if mo.animation_data and mo.animation_data.action:
         for fc in mo.animation_data.action.fcurves:
             for kp in fc.keyframe_points: kp.interpolation = 'CONSTANT'
-
 bpy.ops.object.mode_set(mode='OBJECT')
 
-# --- background plane ---
+# --- background + contact shadow ---
 bg_path = os.path.join(cdir, 'bg.png')
-if os.path.exists(bg_path):
-    bgo, bw, bh = make_plane('bg', bg_path, [0,0], -0.4)
-    bgo.scale = (1,1,1)
-    bgo.location = (0, 1.0, -0.4)
-    target_h = 3.2
-    bgo.scale = (target_h/(bh*SCALE), target_h/(bh*SCALE), 1)
+bgo, bw, bh = make_plane('bg', bg_path, [0,0], -0.4)
+target_h = 3.4
+bgo.scale = (target_h/(bh*SCALE), target_h/(bh*SCALE), 1)
+bgo.location = (0, 1.0, -0.4)
+sh, sw_, shh = make_plane('shadow', os.path.join(cdir, 'shadow.png'), [0,0], -0.2)
+sh.location = (0, 0.0, -0.1)
 
-# --- camera ---
-cam = bpy.data.cameras.new('cam'); cam.type = 'ORTHO'; cam.ortho_scale = 2.7
+# --- camera: slow cinematic push-in toward the face ---
+cam = bpy.data.cameras.new('cam'); cam.type = 'ORTHO'
 cam_obj = bpy.data.objects.new('cam', cam)
-sc.collection.objects.link(cam_obj)
-cam_obj.location = (-0.85, 1.0, 8)
+sc.collection.objects.link(cam_obj); sc.camera = cam_obj
 cam_obj.rotation_euler = (0, 0, 0)
-sc.camera = cam_obj
-cam_obj.keyframe_insert('location', frame=1, index=0)
-cam_obj.location.x = -1.6 + WALK_DIST
-cam_obj.keyframe_insert('location', frame=WALK_END, index=0)
-
+cam.ortho_scale = 2.55; cam_obj.location = (0, 0.95, 8)
+cam.keyframe_insert('ortho_scale', frame=1); cam_obj.keyframe_insert('location', frame=1)
+cam.ortho_scale = 1.9; cam_obj.location = (0, 1.12, 8)
+cam.keyframe_insert('ortho_scale', frame=N); cam_obj.keyframe_insert('location', frame=N)
 sc.render.filepath = os.path.join(frames_dir, 'f_')
-print('CAM', tuple(round(v,2) for v in cam_obj.location), 'ortho', cam.ortho_scale)
-print('ARM', tuple(round(v,2) for v in arm.location))
-for n,o in limb_objs.items():
-    w = o.matrix_world.translation
-    print('LIMB', n, round(w.x,2), round(w.y,2), round(w.z,2))
 print('BUILD_OK rendering', sc.frame_end, 'frames to', frames_dir)
 bpy.ops.render.render(animation=True)
 print('RENDER_DONE')
