@@ -143,67 +143,67 @@ N = sc.frame_end
 def kf_scale(bname, s, frame):
     p = pb[bname]; p.scale = (1, s, 1); p.keyframe_insert('scale', frame=frame)
 for p in pb: p.scale = (1,1,1)
-# neutral keys at frame 1 for all bones
 for bn in pb.keys(): swing(bn, 0, 1)
-# breathing (chest stretch ~1.2%) and body sway
-for f in range(1, N+1, 6):
+pb['jaw'].location = (0, 0, 0); pb['jaw'].keyframe_insert('location', frame=1)
+# breathing (chest stretch ~3%) and body sway
+for f in range(1, N+1, 4):
     t = (f-1)/FPS
-    kf_scale('torso', 1.0 + 0.013*(0.5-0.5*math.cos(2*math.pi*t/3.6)), f)
-    swing('torso', 1.3*math.sin(2*math.pi*t/5.5), f)
-    swing('head', -0.9*math.sin(2*math.pi*t/5.5+0.6) + 0.8*math.sin(2*math.pi*t/3.1), f)
-    swing('uarm_far', 1.8*math.sin(2*math.pi*t/5.5+0.9), f)
-    swing('uarm_near', -1.8*math.sin(2*math.pi*t/5.5+0.9), f)
-    swing('farm_far', 1.5*math.sin(2*math.pi*t/4.2+0.3), f)
-# talking: head nods on phrase rhythm, forearm gesture with the near hand
-import numpy as _np
+    kf_scale('torso', 1.0 + 0.03*(0.5-0.5*math.cos(2*math.pi*t/3.4)), f)
+    swing('torso', 3.0*math.sin(2*math.pi*t/5.0), f)
+    swing('head', -2.2*math.sin(2*math.pi*t/5.0+0.6) + 1.4*math.sin(2*math.pi*t/2.9), f)
+    swing('uarm_far', 4.0*math.sin(2*math.pi*t/5.0+0.9), f)
+    swing('uarm_near', -4.0*math.sin(2*math.pi*t/5.0+0.9), f)
+    swing('farm_far', 3.0*math.sin(2*math.pi*t/4.2+0.3), f)
+# talking: head nods on phrase rhythm, forearm gestures
 mouth_seq = json.load(open(os.path.join(repo, 'data', 'mouth.json')))
-env = _np.array([1 if s else 0 for s in mouth_seq], dtype=float)
-for i in range(0, len(mouth_seq), 6):
+L = len(mouth_seq)
+for i in range(0, L, 4):
     f = TALK0 + i
-    emph = env[i:i+6].mean()
-    swing('head', 2.2*emph*math.sin(i*0.35) + 0.8*math.sin(2*math.pi*(f-1)/FPS/3.1), f)
-G0, G1 = TALK0+36, TALK0+len(mouth_seq)-24
+    emph = sum(mouth_seq[i:i+4])/4.0
+    swing('head', 4.5*emph*math.sin(i*0.31) + 1.4*math.sin(2*math.pi*(f-1)/FPS/2.9) - 2.2*math.sin(2*math.pi*(f-1)/FPS/5.0+0.6), f)
+G0, G1 = TALK0+30, TALK0+L-22
 swing('farm_near', 0, G0-6)
-swing('farm_near', -34, G0+10)
-swing('uarm_near', -5, G0+10)
+swing('farm_near', -52, G0+10); swing('uarm_near', -10, G0+10)
 for f in range(G0+10, G1, 8):
-    swing('farm_near', -34 + 5*math.sin((f-G0)*0.5), f)
+    swing('farm_near', -52 + 7*math.sin((f-G0)*0.5), f)
 swing('farm_near', 0, G1+16); swing('uarm_near', 0, G1+16)
-# mouth sync from audio envelope
-for mi, mo in mouth_objs.items():
-    mo.hide_render = (mi != 0); mo.hide_viewport = (mi != 0)
-    mo.keyframe_insert('hide_render', frame=1); mo.keyframe_insert('hide_viewport', frame=1)
-for i, sh in enumerate(mouth_seq):
-    for mi, mo in mouth_objs.items():
-        mo.hide_render = (mi != sh); mo.hide_viewport = mo.hide_render
-        mo.keyframe_insert('hide_render', frame=TALK0+i); mo.keyframe_insert('hide_viewport', frame=TALK0+i)
-for mi, mo in mouth_objs.items():
-    mo.hide_render = (mi != 0); mo.hide_viewport = (mi != 0)
-    mo.keyframe_insert('hide_render', frame=TALK0+len(mouth_seq)+1); mo.keyframe_insert('hide_viewport', frame=TALK0+len(mouth_seq)+1)
-for mo in mouth_objs.values():
-    if mo.animation_data and mo.animation_data.action:
-        for fc in mo.animation_data.action.fcurves:
-            for kp in fc.keyframe_points: kp.interpolation = 'CONSTANT'
+H0 = TALK0+90
+swing('farm_far', 0, H0-4); swing('farm_far', 38, H0+10); swing('uarm_far', 8, H0+10)
+swing('farm_far', 34, H0+28); swing('farm_far', 0, H0+46); swing('uarm_far', 0, H0+46)
+# jaw: continuous openness from the audio envelope (px -> units)
+JAW_MAX = 9 * SCALE
+for i, v in enumerate(mouth_seq):
+    pb['jaw'].location = (0, v * JAW_MAX, 0)
+    pb['jaw'].keyframe_insert('location', frame=TALK0+i)
+pb['jaw'].location = (0, 0, 0); pb['jaw'].keyframe_insert('location', frame=TALK0+L+1)
 bpy.ops.object.mode_set(mode='OBJECT')
 
 # --- background + contact shadow ---
 bg_path = os.path.join(cdir, 'bg.png')
 bgo, bw, bh = make_plane('bg', bg_path, [0,0], -0.4)
-target_h = 3.4
-bgo.scale = (target_h/(bh*SCALE), target_h/(bh*SCALE), 1)
-bgo.location = (0, 1.0, -0.4)
+bs = 3.8/(bh*SCALE)
+bgo.scale = (bs, bs, 1); bgo.location = (0.0, 1.0, -0.4)
+bgo.keyframe_insert('location', frame=1); bgo.keyframe_insert('scale', frame=1)
+bgo.scale = (bs*1.08, bs*1.08, 1); bgo.location = (-0.07, 1.02, -0.4)
+bgo.keyframe_insert('location', frame=N); bgo.keyframe_insert('scale', frame=N)
 sh, sw_, shh = make_plane('shadow', os.path.join(cdir, 'shadow.png'), [0,0], -0.2)
 sh.location = (0, 0.0, -0.1)
 
-# --- camera: slow cinematic push-in toward the face ---
+# --- camera: wide off-center start, slow push-in to the face, light handheld drift ---
 cam = bpy.data.cameras.new('cam'); cam.type = 'ORTHO'
 cam_obj = bpy.data.objects.new('cam', cam)
 sc.collection.objects.link(cam_obj); sc.camera = cam_obj
-cam_obj.rotation_euler = (0, 0, 0)
-cam.ortho_scale = 2.55; cam_obj.location = (0, 0.95, 8)
-cam.keyframe_insert('ortho_scale', frame=1); cam_obj.keyframe_insert('location', frame=1)
-cam.ortho_scale = 1.9; cam_obj.location = (0, 1.12, 8)
-cam.keyframe_insert('ortho_scale', frame=N); cam_obj.keyframe_insert('location', frame=N)
+X0, Y0, S0 = 0.13, 0.98, 3.0
+X1, Y1, S1 = -0.03, 1.33, 1.5
+for f in range(1, N+1, 4):
+    u = (f-1)/max(1, N-1)
+    e = u*u*(3-2*u)
+    t = (f-1)/FPS
+    cam.ortho_scale = S0 + (S1-S0)*e
+    cam_obj.location = (X0+(X1-X0)*e + 0.008*math.sin(t*1.7), Y0+(Y1-Y0)*e + 0.007*math.sin(t*2.3+1), 8)
+    cam_obj.rotation_euler = (0, 0, math.radians(0.35*math.sin(t*1.3)))
+    cam.keyframe_insert('ortho_scale', frame=f)
+    cam_obj.keyframe_insert('location', frame=f); cam_obj.keyframe_insert('rotation_euler', frame=f)
 sc.render.filepath = os.path.join(frames_dir, 'f_')
 print('BUILD_OK rendering', sc.frame_end, 'frames to', frames_dir)
 bpy.ops.render.render(animation=True)

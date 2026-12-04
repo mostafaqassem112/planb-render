@@ -55,8 +55,8 @@
    339
   ],
   "mouth": [
-   0,
-   1330
+   -2,
+   1327
   ]
  },
  "limbs": [
@@ -85,7 +85,7 @@
    "file": "farm_far.png",
    "bone": "farm_far",
    "pivot_px": [
-    63,
+    62,
     5
    ],
    "z": 0.035
@@ -96,7 +96,7 @@
    "bone": "uarm_far",
    "pivot_px": [
     112,
-    34
+    33
    ],
    "z": 0.03
   },
@@ -115,10 +115,20 @@
    "file": "head.png",
    "bone": "head",
    "pivot_px": [
-    96,
-    203
+    95,
+    198
    ],
    "z": 0.05
+  },
+  {
+   "name": "jaw",
+   "file": "jaw.png",
+   "bone": "jaw",
+   "pivot_px": [
+    52,
+    7
+   ],
+   "z": 0.052
   },
   {
    "name": "shin_near",
@@ -145,7 +155,7 @@
    "file": "farm_near.png",
    "bone": "farm_near",
    "pivot_px": [
-    82,
+    80,
     5
    ],
    "z": 0.035
@@ -156,42 +166,9 @@
    "bone": "uarm_near",
    "pivot_px": [
     43,
-    33
+    32
    ],
    "z": 0.03
-  },
-  {
-   "name": "mouth_closed",
-   "file": "mouth_closed.png",
-   "bone": "mouth",
-   "pivot_px": [
-    60,
-    40
-   ],
-   "z": 0.06,
-   "mouth": 0
-  },
-  {
-   "name": "mouth_mid",
-   "file": "mouth_mid.png",
-   "bone": "mouth",
-   "pivot_px": [
-    60,
-    40
-   ],
-   "z": 0.061,
-   "mouth": 1
-  },
-  {
-   "name": "mouth_open",
-   "file": "mouth_open.png",
-   "bone": "mouth",
-   "pivot_px": [
-    60,
-    40
-   ],
-   "z": 0.062,
-   "mouth": 2
   }
  ],
  "bones": [
@@ -278,6 +255,15 @@
     -0.24
    ],
    "parent": "thigh_far"
+  },
+  {
+   "name": "jaw",
+   "tail": "mouth",
+   "dir": [
+    0,
+    -0.05
+   ],
+   "parent": "head"
   }
  ]
 }
