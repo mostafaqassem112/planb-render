@@ -169,6 +169,28 @@
     32
    ],
    "z": 0.03
+  },
+  {
+   "name": "lid_half",
+   "file": "lid_half.png",
+   "bone": "head",
+   "pivot_px": [
+    45,
+    111
+   ],
+   "z": 0.056,
+   "lid": 1
+  },
+  {
+   "name": "lid_closed",
+   "file": "lid_closed.png",
+   "bone": "head",
+   "pivot_px": [
+    45,
+    111
+   ],
+   "z": 0.057,
+   "lid": 2
   }
  ],
  "bones": [
